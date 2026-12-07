@@ -374,6 +374,8 @@ type
     function Op_IntegerLiteral(const Value: Int64): Integer;
 
   public
+    // When set, compile errors go here instead of being printed (kayte_embed.pas).
+    Errors: TStrings;
     constructor Create(ALexer: TLexer);
     destructor Destroy; override;
     function Parse: TByteCodeProgram;
@@ -1101,7 +1103,15 @@ end;
 procedure TParser.ReportError(const Message: String);
 begin
   Inc(FErrorCount);
-  if Pos('Error:', Message) > 0 then
+  // An embedding host collects the messages instead of having them printed.
+  if Assigned(Errors) then
+  begin
+    if Pos('Error:', Message) > 0 then
+      Errors.Add(Message)
+    else
+      Errors.Add('Parser Error: ' + Message);
+  end
+  else if Pos('Error:', Message) > 0 then
     Writeln(Message)
   else
     Writeln('Parser Error: ', Message);
