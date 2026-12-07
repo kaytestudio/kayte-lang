@@ -41,6 +41,22 @@ make -f Makefile.kayte all
 
 Details in [README_KAYTE_MUSL.md](README_KAYTE_MUSL.md).
 
+## Release archives
+
+`scripts/build-release.sh` builds the `kayte` command for one platform and packs it as `.tar.gz` and `.zip` in `dist/`, with the files it needs beside it (`kayte_native_rt.c`, and the native backend's library on Linux and Windows on ARM):
+
+```bash
+scripts/build-release.sh macos-arm64       # on a Mac with Apple Silicon
+scripts/build-release.sh linux-amd64       # on Linux x86_64
+scripts/build-release.sh linux-arm64       # on Linux aarch64
+scripts/build-release.sh windows-x86_64    # on Linux x86_64
+scripts/build-release.sh windows-aarch64   # on Linux x86_64
+```
+
+macOS and Linux use the FreePascal on `PATH` (3.2.2 is enough). FreePascal 3.2.2 can't build for Windows on ARM, so for both Windows targets the script builds a pinned FreePascal development version from source, and downloads llvm-mingw (checked against a pinned SHA-256). It keeps them in `build/tools/`. The first Windows build takes about ten minutes; later ones reuse the tools.
+
+CI (`.github/workflows/build.yml`) runs the script for all five targets. It builds macOS on macOS 26. It runs the macOS and Linux builds on their own runners, and the Windows builds on Windows x86_64 and Windows on ARM. A tag starting with `v` puts the archives and a `SHA256SUMS` file on that tag's GitHub release.
+
 ## Output
 
 Programs go to `bin/`, compiled units to `build/units/`, platform builds to `build/`. Both directories are git-ignored.
