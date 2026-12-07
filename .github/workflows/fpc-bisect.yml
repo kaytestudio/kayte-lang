@@ -1,0 +1,80 @@
+# Temporary: finds a FreePascal commit whose Windows on ARM programs work.
+# Builds the toolchain, the compiler check and kayte at several commits,
+# then runs each on Windows on ARM. Remove once one is chosen.
+
+name: fpc-bisect
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.fpc }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        fpc:
+          - 9e4ac8d7ea2a87dd909d829122d0b3b66f42ed02 # 2026-07-06, the unwind fix
+          - aecf80f5857f332566162a143ed56e2a34d552f5 # 2026-09-14
+          - 14b2b0de312f6b1ce6f018e312790886b3c1f88f # 2026-10-04
+          - a4e1d1326be4b3ba9165af57325031d4f48fb4c3 # 2026-10-24
+          - 378a114b58a8f22c9f6fb2e747d37622bcb0ac11 # 2026-11-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fpc gcc libc6-dev make zip xz-utils
+      - name: Build
+        env:
+          FPC_COMMIT: ${{ matrix.fpc }}
+        run: scripts/build-release.sh windows-aarch64 bisect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bisect-${{ matrix.fpc }}
+          path: |
+            dist/*.zip
+            build/release/probe-windows-aarch64/fpc_probe.exe
+
+  test:
+    name: test ${{ matrix.fpc }}
+    needs: build
+    if: always()
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        fpc:
+          - 9e4ac8d7ea2a87dd909d829122d0b3b66f42ed02
+          - aecf80f5857f332566162a143ed56e2a34d552f5
+          - 14b2b0de312f6b1ce6f018e312790886b3c1f88f
+          - a4e1d1326be4b3ba9165af57325031d4f48fb4c3
+          - 378a114b58a8f22c9f6fb2e747d37622bcb0ac11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bisect-${{ matrix.fpc }}
+          path: got
+      - name: Compiler check
+        shell: pwsh
+        run: |
+          $p = (Get-ChildItem got -Recurse -Filter fpc_probe.exe).FullName
+          & $p
+          "probe exit 0x{0:X8}" -f $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: kayte
+        if: always()
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem got -Recurse -Filter *.zip).FullName -DestinationPath unpacked
+          $kayte = (Get-Item unpacked/*/kayte.exe).FullName
+          Set-Content p.kayte "x = 2 + 3`nPRINT x`nPRINT 1.5 * 3"
+          $out = & $kayte --compile p.kayte -o p.bc 2>&1; "compile exit 0x{0:X8}" -f $LASTEXITCODE; $out
+          $out = & $kayte --run p.bc 2>&1; "run exit 0x{0:X8}" -f $LASTEXITCODE; $out
+          & $kayte --compile examples/functions.kayte -o f.bc | Out-Null; "functions compile 0x{0:X8}" -f $LASTEXITCODE
+          & $kayte --run f.bc | Select-Object -Last 3; "functions run 0x{0:X8}" -f $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit 1 }
