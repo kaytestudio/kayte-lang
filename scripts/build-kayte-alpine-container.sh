@@ -44,7 +44,7 @@
 #                    kayte-alpine-builder-amd64)
 #   WITH_GUI         1: put the GTK dev packages in the image (needed
 #                    for 'vb6'); the default is 1 for arm64, 0 for amd64
-#   ALPINE_VERSION   Alpine base image tag (default: 3.24.1)
+#   ALPINE_VERSION   Alpine base image tag (default: 3.24.4)
 #   ALPINE_DIGEST    the image's sha256 digest, so a re-pushed tag can't
 #                    swap the image; set for the default tag, empty (just
 #                    the tag) when ALPINE_VERSION is changed
@@ -72,8 +72,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Pinned together: a version or ref of your own gets no pin unless you
 # give one too.
 if [ -z "${ALPINE_VERSION:-}" ]; then
-    ALPINE_VERSION="3.24.1"
-    ALPINE_DIGEST="${ALPINE_DIGEST-sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b}"
+    ALPINE_VERSION="3.24.4"
+    ALPINE_DIGEST="${ALPINE_DIGEST-sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf}"
 fi
 ALPINE_DIGEST="${ALPINE_DIGEST:-}"
 ALPINE_IMAGE="alpine:${ALPINE_VERSION}${ALPINE_DIGEST:+@$ALPINE_DIGEST}"
