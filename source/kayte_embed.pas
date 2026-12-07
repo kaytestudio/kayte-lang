@@ -26,6 +26,9 @@ type
     FVM: TVirtualMachine;
     FPresets: array of TKayteGlobalPreset;
     FText: string; // the last value handed out by GetText
+    FMaxMemory: Int64;
+    FSource: string; // only while compiling
+    procedure Compile;
     procedure Collect(const S: string);
     function VarIndex(const Name: string): Integer;
     procedure Preset(const Name: string; const Value: TKayteValue);
@@ -37,6 +40,8 @@ type
     procedure SetNumber(const Name: string; Value: Double);
     procedure SetList(const Name: string; const Items: TStrings);
     procedure ClearValues;
+    // Bytes of strings and array slots a run may hold at once; 0 = no limit.
+    property MaxMemory: Int64 read FMaxMemory write FMaxMemory;
     // Runs the program from the start. False on a runtime error (see Error).
     function Run(MaxSteps: Int64): Boolean;
     // A global's value as PRINT would show it; False if the program has no such variable.
@@ -44,6 +49,9 @@ type
     property Error: string read FError;
     property Output: string read FOutput;
   end;
+
+const
+  DefaultMaxMemory = 128 * 1024 * 1024;
 
 implementation
 
@@ -56,17 +64,49 @@ begin
   Result.Arr := nil;
 end;
 
+// The parser recurses for every nested expression and statement (about
+// 4 KB of stack per level of parentheses). It stops at 100 levels, but a
+// host may call us on a thread with a small stack (512 KB is the default
+// for secondary threads on macOS), so compiling runs on a thread of our own
+// with room to spare.
+const
+  CompileStack = 16 * 1024 * 1024;
+
+function CompileThread(P: Pointer): PtrInt;
+begin
+  TKayteScript(P).Compile;
+  Result := 0;
+end;
+
 constructor TKayteScript.Create(const Source: string);
+var
+  Id: TThreadID;
+begin
+  inherited Create;
+  FMaxMemory := DefaultMaxMemory;
+  FSource := Source;
+  Id := BeginThread(@CompileThread, Self, Id, CompileStack);
+  if Id = TThreadID(0) then
+    Compile // no thread to be had: compile here
+  else
+  begin
+    WaitForThreadTerminate(Id, -1); // -1: no time limit (Windows takes 0 as "don't wait")
+    CloseThread(Id);
+  end;
+  FSource := '';
+  FError := FCompileError;
+end;
+
+procedure TKayteScript.Compile;
 var
   Lines, Errors: TStringList;
   Lex: TLexer;
   Par: TParser;
 begin
-  inherited Create;
   Lines := TStringList.Create;
   Errors := TStringList.Create;
   try
-    Lines.Text := Source;
+    Lines.Text := FSource;
     try
       Lex := TLexer.Create(Lines);
       try
@@ -95,7 +135,6 @@ begin
     Errors.Free;
     Lines.Free;
   end;
-  FError := FCompileError;
 end;
 
 destructor TKayteScript.Destroy;
@@ -210,6 +249,7 @@ begin
   FVM.Sandboxed := True;
   FVM.Quiet := True;
   FVM.MaxSteps := MaxSteps;
+  FVM.MaxMemory := FMaxMemory;
   FVM.OnOutput := @Collect;
   SetLength(FVM.Presets, Length(FPresets));
   for I := 0 to High(FPresets) do

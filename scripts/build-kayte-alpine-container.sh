@@ -45,7 +45,12 @@
 #   WITH_GUI         1: put the GTK dev packages in the image (needed
 #                    for 'vb6'); the default is 1 for arm64, 0 for amd64
 #   ALPINE_VERSION   Alpine base image tag (default: 3.24.1)
+#   ALPINE_DIGEST    the image's sha256 digest, so a re-pushed tag can't
+#                    swap the image; set for the default tag, empty (just
+#                    the tag) when ALPINE_VERSION is changed
 #   LAZARUS_REF      git ref of the Lazarus source to build (default: lazarus_4_0)
+#   LAZARUS_COMMIT   commit that ref must be (set for the default ref;
+#                    empty, so not checked, when LAZARUS_REF is changed)
 #   IMAGE_NAME       builder image tag (default: kayte-alpine-builder)
 
 set -euo pipefail
@@ -64,8 +69,19 @@ print_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-ALPINE_VERSION="${ALPINE_VERSION:-3.24.1}"
-LAZARUS_REF="${LAZARUS_REF:-lazarus_4_0}"
+# Pinned together: a version or ref of your own gets no pin unless you
+# give one too.
+if [ -z "${ALPINE_VERSION:-}" ]; then
+    ALPINE_VERSION="3.24.1"
+    ALPINE_DIGEST="${ALPINE_DIGEST-sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b}"
+fi
+ALPINE_DIGEST="${ALPINE_DIGEST:-}"
+ALPINE_IMAGE="alpine:${ALPINE_VERSION}${ALPINE_DIGEST:+@$ALPINE_DIGEST}"
+if [ -z "${LAZARUS_REF:-}" ]; then
+    LAZARUS_REF="lazarus_4_0"
+    LAZARUS_COMMIT="${LAZARUS_COMMIT-9d15c73c91a1545be50bee02b27bd3b43f9d90e8}"
+fi
+LAZARUS_COMMIT="${LAZARUS_COMMIT:-}"
 # ARCH=arm64 (default, native) or amd64 (x86_64, run through Rosetta):
 # each has its own builder image and output directory.
 ARCH="${ARCH:-arm64}"
@@ -144,7 +160,7 @@ ensure_container_system() {
 write_dockerfile() {
     mkdir -p "$IMAGE_CTX_DIR"
     cat > "$IMAGE_CTX_DIR/Dockerfile" <<EOF
-FROM alpine:${ALPINE_VERSION}
+FROM ${ALPINE_IMAGE}
 
 # fpc only exists in Alpine's edge/testing repo; pull in edge/main and
 # edge/community too so its dependencies resolve cleanly.
@@ -176,6 +192,8 @@ RUN { \\
 RUN git clone --depth 1 --branch ${LAZARUS_REF} \\
         https://gitlab.com/freepascal.org/lazarus/lazarus.git /opt/lazarus \\
     && cd /opt/lazarus \\
+    && { [ -z "${LAZARUS_COMMIT}" ] || [ "\$(git rev-parse HEAD)" = "${LAZARUS_COMMIT}" ] \\
+         || { echo "lazarus ${LAZARUS_REF} isn't commit ${LAZARUS_COMMIT}" >&2; exit 1; }; } \\
     && make lazbuild LCL_PLATFORM=nogui FPC=/usr/bin/fpc \\
     && install -Dm755 lazbuild /usr/local/bin/lazbuild \\
     && lazbuild --lazarusdir=/opt/lazarus --version
@@ -187,7 +205,7 @@ EOF
 
 build_image() {
     write_dockerfile
-    print_info "Building $IMAGE_NAME (alpine:${ALPINE_VERSION} + fpc + lazbuild @ ${LAZARUS_REF})..."
+    print_info "Building $IMAGE_NAME (${ALPINE_IMAGE} + fpc + lazbuild @ ${LAZARUS_REF})..."
     container build --platform "$PLATFORM" -t "$IMAGE_NAME" -f "$IMAGE_CTX_DIR/Dockerfile" "$IMAGE_CTX_DIR"
     print_success "Image $IMAGE_NAME built."
 }

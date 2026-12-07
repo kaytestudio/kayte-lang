@@ -40,6 +40,12 @@ function GenerateLLVM(AProgram: TByteCodeProgram; const Target: string): string;
 function CompileWithLLVM(AProgram: TByteCodeProgram; const OutputFile, Target: string;
   KeepIR, Verbose: Boolean; out ErrorMsg: string): Boolean;
 
+// Why Target can't run PROCESS ('' when it can): Apple's iOS-family
+// systems don't let apps start other programs, and WASI has no processes.
+// The runtime turns PROCESS into an error there anyway; the compiler uses
+// this to refuse the program up front instead.
+function NoProcessReason(const Target: string): string;
+
 implementation
 
 uses
@@ -407,6 +413,20 @@ begin
     if AProgram.Instructions[I].OpCode = BC_TRY then
       Exit(True);
   Result := False;
+end;
+
+function NoProcessReason(const Target: string): string;
+var
+  T: string;
+begin
+  T := LowerCase(Target);
+  if (Pos('-apple-ios', T) > 0) or (Pos('-apple-tvos', T) > 0) or (Pos('-apple-watchos', T) > 0) or
+     (Pos('-apple-xros', T) > 0) or (Pos('-apple-visionos', T) > 0) then
+    Result := 'iOS / tvOS / watchOS / visionOS apps can''t start other programs'
+  else if Copy(T, 1, 4) = 'wasm' then
+    Result := 'WebAssembly has no processes'
+  else
+    Result := '';
 end;
 
 function CompileWithLLVM(AProgram: TByteCodeProgram; const OutputFile, Target: string;

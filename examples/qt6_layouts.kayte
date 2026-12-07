@@ -6,8 +6,11 @@
 ' Widgets are created without x, y and placed by layouts instead, so the
 ' window can be resized and everything reflows.
 
+windowWidth = 420
+windowHeight = 460
+
 QT "init"
-QT "window", "Kayte + Qt6 - Contacts", 420, 460 TO win
+QT "window", "Kayte + Qt6 - Contacts", windowWidth, windowHeight TO win
 QT "vbox", win TO main
 QT "margins", main, 12
 QT "spacing", main, 10

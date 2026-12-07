@@ -3,8 +3,11 @@
 '   kayte --compile examples/qt6_hello.kayte -o qt6_hello.bytecode
 '   kayte --run qt6_hello.bytecode
 
+windowWidth = 360
+windowHeight = 150
+
 QT "init"
-QT "window", "Kayte + Qt6", 360, 150 TO win
+QT "window", "Kayte + Qt6", windowWidth, windowHeight TO win
 QT "label", win, "What is your name?", 20, 20 TO greeting
 QT "edit", win, "", 20, 50, 220 TO nameBox
 QT "button", win, "Greet", 250, 46 TO greetBtn

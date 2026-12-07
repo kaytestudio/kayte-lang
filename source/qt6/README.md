@@ -252,7 +252,7 @@ pixel-positioned widgets below that.
 | `additem` | combo or list, text | 1 |
 | `removeitem` | combo or list, index | 1 |
 | `clear` | combo, list, edit or textedit | 1 |
-| `style` | widget, css | 1 – Qt style sheet, e.g. `"color: red; font-size: 18px"` |
+| `style` | widget, css | 1 – Qt style sheet, e.g. `"color: red; font-size: 14pt"` |
 | `enable` / `disable` | widget or timer | 1 – timers start/stop |
 | `show` / `hide` | widget | 1 |
 | `close` | window or timer | 1 – timers stop |
@@ -404,7 +404,7 @@ and `,` / `;` between entries are optional.
   layout like a window), `panel`, `tabs` (with `tab { title: "..." ... }`
   pages).
 - **Properties**: `id`, `text`, `enabled`, `visible`, `tooltip`, `style`
-  (Qt style sheet), `color`, `background`, `fontsize`, `bold`, `width` /
+  (Qt style sheet), `color`, `background`, `fontsize` (points), `bold`, `width` /
   `height` (minimum size). Also, per widget: `placeholder`, `type:
   Password`, `readonly` (textfield / textarea); `align: Left|Center|Right`
   and `wrap` (label); `checked` (checkbox); `items` and `selected`

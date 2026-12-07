@@ -97,10 +97,12 @@ begin
     NewInstruction.Operand2 := AOperands[1];
   if OperandCount > 2 then
     NewInstruction.Operand3 := AOperands[2];
-  // Get current instructions array
+  // Take the program's array and drop its reference first, so SetLength
+  // can grow it in place; with two references it would copy the whole
+  // array on every instruction, making compile time quadratic.
   TempInstructions := FProgram.Instructions;
+  FProgram.Instructions := nil;
   CurrentLength := Length(TempInstructions);
-  // Expand the instructions array
   SetLength(TempInstructions, CurrentLength + 1);
   TempInstructions[CurrentLength] := NewInstruction;
   // Write back to the program

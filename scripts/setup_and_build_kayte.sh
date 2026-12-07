@@ -24,11 +24,17 @@ echo ""
 # Configuration
 MUSL_ARM64_URL="https://musl.cc/aarch64-linux-musl-cross.tgz"
 MUSL_AMD64_URL="https://musl.cc/x86_64-linux-musl-cross.tgz"
+# SHA-256 of the archives above, checked before they're unpacked. musl.cc
+# replaces them now and then; when it does, check the new ones against
+# https://musl.cc/SHA512SUMS and update these.
+MUSL_ARM64_SHA256="c909817856d6ceda86aa510894fa3527eac7989f0ef6e87b5721c58737a06c38"
+MUSL_AMD64_SHA256="c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea"
 INSTALL_DIR="/opt"
 ARM64_DIR="$INSTALL_DIR/aarch64-linux-musl-cross"
 AMD64_DIR="$INSTALL_DIR/x86_64-linux-musl-cross"
 
-PROJECT_FILE="kayte.lpr"
+REPO_ROOT="$(pwd)"
+PROJECT_FILE="source/kayte.lpr"
 BUILD_TARGET="${1:-both}"
 
 # Check if running as root for installation
@@ -57,6 +63,23 @@ if ! command -v wget >/dev/null 2>&1; then
     apt-get install -y wget
 fi
 
+# Stops the script, deleting the file, unless file $1 has SHA-256 $2.
+verify_sha256() {
+    local got
+    if command -v sha256sum >/dev/null 2>&1; then
+        got="$(sha256sum "$1" | cut -d' ' -f1)"
+    else
+        got="$(shasum -a 256 "$1" | cut -d' ' -f1)"
+    fi
+    if [ "$got" != "$2" ]; then
+        echo -e "${RED}[ERROR]${NC} $1 doesn't match its checksum"
+        echo "  expected $2"
+        echo "  got      $got"
+        rm -f "$1"
+        exit 1
+    fi
+}
+
 # Step 2: Install musl toolchains
 echo ""
 echo -e "${BLUE}[STEP 2/5]${NC} Installing musl toolchains..."
@@ -66,10 +89,12 @@ if [ ! -d "$ARM64_DIR" ] && ( [ "$BUILD_TARGET" = "arm64" ] || [ "$BUILD_TARGET"
     echo -e "${YELLOW}[INSTALL]${NC} Downloading ARM64 musl toolchain..."
     cd /tmp
     wget -q --show-progress -O aarch64-musl.tgz "$MUSL_ARM64_URL"
+    verify_sha256 aarch64-musl.tgz "$MUSL_ARM64_SHA256"
     echo -e "${YELLOW}[INSTALL]${NC} Extracting ARM64 toolchain..."
     tar -xzf aarch64-musl.tgz
     mv aarch64-linux-musl-cross "$ARM64_DIR"
     rm aarch64-musl.tgz
+    cd "$REPO_ROOT"
     echo -e "${GREEN}[OK]${NC} ARM64 musl toolchain installed"
 else
     echo -e "${GREEN}[OK]${NC} ARM64 musl toolchain already installed"
@@ -80,10 +105,12 @@ if [ ! -d "$AMD64_DIR" ] && ( [ "$BUILD_TARGET" = "amd64" ] || [ "$BUILD_TARGET"
     echo -e "${YELLOW}[INSTALL]${NC} Downloading AMD64 musl toolchain..."
     cd /tmp
     wget -q --show-progress -O x86_64-musl.tgz "$MUSL_AMD64_URL"
+    verify_sha256 x86_64-musl.tgz "$MUSL_AMD64_SHA256"
     echo -e "${YELLOW}[INSTALL]${NC} Extracting AMD64 toolchain..."
     tar -xzf x86_64-musl.tgz
     mv x86_64-linux-musl-cross "$AMD64_DIR"
     rm x86_64-musl.tgz
+    cd "$REPO_ROOT"
     echo -e "${GREEN}[OK]${NC} AMD64 musl toolchain installed"
 else
     echo -e "${GREEN}[OK]${NC} AMD64 musl toolchain already installed"
@@ -139,6 +166,7 @@ build_arm64() {
         -XX \
         -Xs \
         -vh \
+        -Mobjfpc -Sh -Fusource -Fujvm -Fisource \
         "$PROJECT_FILE"
     
     if [ -f "bin/aarch64-linux-musl/kayte" ]; then
@@ -181,6 +209,7 @@ build_amd64() {
         -XX \
         -Xs \
         -vh \
+        -Mobjfpc -Sh -Fusource -Fujvm -Fisource \
         "$PROJECT_FILE"
     
     if [ -f "bin/x86_64-linux-musl/kayte" ]; then

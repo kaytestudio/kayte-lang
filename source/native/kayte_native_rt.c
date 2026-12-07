@@ -296,24 +296,62 @@ static kv kv_retain(kv v)
     return v;
 }
 
+/* Freeing an array frees the arrays inside it, and theirs: done
+ * recursively that's a stack frame per level, and a program can nest
+ * arrays as deep as it likes (DIM t(1): t(0) = a: a = t in a loop), enough
+ * to overflow the stack when the chain is let go. So the arrays to free go
+ * on a list of their own and are freed in a loop. */
 static void kv_release(kv v)
 {
     if (v.kind == K_STR) {
         if (--v.s->rc == 0)
             free(v.s);
-    } else if (v.kind == K_ARR && --v.a->rc == 0) {
-        for (int64_t j = 0; j < v.a->len; j++)
-            kv_release(v.a->items[j]);
-        free(v.a->items);
-        if (v.a->tag && --v.a->tag->rc == 0)
-            free(v.a->tag);
-        free(v.a);
+        return;
     }
+    if (v.kind != K_ARR || --v.a->rc != 0)
+        return;
+    karr *one[16], **todo = one;
+    size_t n = 0, cap = 16;
+    todo[n++] = v.a;
+    while (n > 0) {
+        karr *a = todo[--n];
+        for (int64_t j = 0; j < a->len; j++) {
+            kv it = a->items[j];
+            if (it.kind == K_STR) {
+                if (--it.s->rc == 0)
+                    free(it.s);
+            } else if (it.kind == K_ARR && --it.a->rc == 0) {
+                if (n == cap) {
+                    karr **bigger = malloc(sizeof(karr *) * cap * 2);
+                    if (!bigger)
+                        abort(); /* can't report it: we may be inside rt_error's clean-up */
+                    memcpy(bigger, todo, sizeof(karr *) * n);
+                    if (todo != one)
+                        free(todo);
+                    todo = bigger;
+                    cap *= 2;
+                }
+                todo[n++] = it.a;
+            }
+        }
+        free(a->items);
+        if (a->tag && --a->tag->rc == 0)
+            free(a->tag);
+        free(a);
+    }
+    if (todo != one)
+        free(todo);
 }
 
 /* A new array of len zeros (an object when tag isn't NULL; retained). */
+#define K_MAX_ARRAY_ITEMS ((int64_t)256 * 1024 * 1024)
+
 static kv kv_arr(int64_t len, kstr *tag)
 {
+    /* sizeof(kv) * len must not wrap around to a small block that the
+     * caller would then write past the end of. */
+    if (len < 0 || len > K_MAX_ARRAY_ITEMS || (uint64_t)len > SIZE_MAX / sizeof(kv)) /* 32-bit boards */
+        rt_error("an array can't have %" PRId64 " items", len);
     karr *a = rt_alloc(sizeof(karr));
     a->rc = 1;
     a->len = len;
@@ -2667,6 +2705,8 @@ RT_API void rt_builtin(int id, int n)
         r = kv_int(a[0].kind == K_ARR && !a[0].a->tag);
         break;
     case BI_NEWARRAY: {
+        if (n > 60) /* as in VB; new_array recurses once per dimension */
+            rt_error("an array can have at most 60 dimensions");
         int64_t *dims = rt_alloc(sizeof(int64_t) * (size_t)(n > 0 ? n : 1));
         for (int j = 0; j < n; j++)
             dims[j] = kv_to_int(a[j]);

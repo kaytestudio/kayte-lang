@@ -6,8 +6,17 @@
 ' On macOS the menus appear in the system menu bar at the top of the
 ' screen; elsewhere they sit at the top of the window.
 
+' Look: window size, editor text sizes (points) and the dark theme's colours.
+windowWidth = 560
+windowHeight = 420
+sizeDefault = 11
+sizeSmall = 9
+sizeLarge = 15
+darkBackground = "#1e1e1e"
+darkText = "#e0e0e0"
+
 QT "init"
-QT "window", "Kayte Notes", 560, 420 TO win
+QT "window", "Kayte Notes", windowWidth, windowHeight TO win
 
 ' --- Menus: choosing an item makes "wait" return its handle ---
 QT "menu", win, "File" TO fileMenu
@@ -41,8 +50,8 @@ QT "add", editLayout, editor
 ' Tab 2: settings, mirrored by the View menu.
 QT "tab", tabs, "Settings" TO setPage
 QT "form", setPage TO setForm
-QT "spin", setPage, 8, 40 TO fontSize
-QT "setvalue", fontSize, 14
+QT "spin", setPage, 6, 30 TO fontSize
+QT "setvalue", fontSize, sizeDefault
 QT "checkbox", setPage, "Dark editor" TO darkBox
 QT "addrow", setForm, "Text size:", fontSize
 QT "add", setForm, darkBox
@@ -50,7 +59,7 @@ QT "add", setForm, darkBox
 QT "show", win
 dark = 0
 
-QT "style", editor, "font-size: 14px;"
+QT "style", editor, "font-size: " & sizeDefault & "pt;"
 QT "wait" TO ev
 WHILE ev <> 0
   IF ev = quitAct THEN QT "close", win
@@ -65,8 +74,8 @@ WHILE ev <> 0
   IF ev = openAct THEN IF path <> "" THEN QT "settext", editor, body
   IF ev = openAct THEN IF path <> "" THEN QT "settext", status, "Opened " & path
 
-  IF ev = smallAct THEN QT "setvalue", fontSize, 11
-  IF ev = largeAct THEN QT "setvalue", fontSize, 20
+  IF ev = smallAct THEN QT "setvalue", fontSize, sizeSmall
+  IF ev = largeAct THEN QT "setvalue", fontSize, sizeLarge
 
   ' The checkable menu item and the checkbox stay in sync.
   IF ev = darkAct THEN QT "getvalue", darkAct TO dark
@@ -80,8 +89,8 @@ WHILE ev <> 0
 
   ' Re-apply the editor's look after whatever changed.
   QT "getvalue", fontSize TO size
-  css = "font-size: " & size & "px;"
-  IF dark = 1 THEN css = css & " background: #1e1e1e; color: #e0e0e0;"
+  css = "font-size: " & size & "pt;"
+  IF dark = 1 THEN css = css & " background: " & darkBackground & "; color: " & darkText & ";"
   QT "style", editor, css
 
   QT "wait" TO ev

@@ -4,8 +4,11 @@
 '   kayte --compile examples/qt6_callbacks.kayte -o qt6_callbacks.bytecode
 '   kayte --run qt6_callbacks.bytecode
 
+windowWidth = 380
+windowHeight = 420
+
 QT "init"
-QT "window", "Kayte To-Do", 380, 420 TO win
+QT "window", "Kayte To-Do", windowWidth, windowHeight TO win
 QT "vbox", win TO main
 QT "margins", main, 12
 

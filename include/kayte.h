@@ -7,8 +7,9 @@
  *   kayte_free(s);
  *
  * Programs are the BASIC-style language (.kayte). They run sandboxed: no
- * PROCESS, QT / QML, files, INPUT or SLEEP, and max_steps (when > 0) stops
- * endless loops. Nothing is printed: PRINT output is in kayte_output.
+ * PROCESS, QT / QML, files, INPUT or SLEEP, max_steps (when > 0) stops
+ * endless loops, and a memory limit (kayte_set_memory_limit) stops runaway
+ * strings and arrays. Nothing is printed: PRINT output is in kayte_output.
  *
  * Strings are UTF-8. A string a function returns belongs to the script and
  * stays valid until the next call on that script. Calls on one script must
@@ -41,6 +42,11 @@ void kayte_set_number(kayte_script *s, const char *name, double value);
 void kayte_set_list(kayte_script *s, const char *name, const char *items);
 void kayte_clear_values(kayte_script *s);
 
+/* How many bytes of strings and array items a run may hold at once (what it
+ * has let go of doesn't count; it is checked now and then, so the run may
+ * briefly go up to an eighth over); past it the run stops with an error.
+ * Default 128 MB; 0 means no limit. */
+void kayte_set_memory_limit(kayte_script *s, int64_t bytes);
 /* Runs the program from the start: 1 if it finished, 0 on an error (kayte_error). */
 int kayte_run(kayte_script *s, int64_t max_steps);
 /* What the last run PRINTed. */

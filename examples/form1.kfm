@@ -40,7 +40,7 @@ form LoginWindow {
     label {
       id: "messageLabel"
       text: ""
-      color: "red"
+      color: "#c62828"
     }
   }
 }

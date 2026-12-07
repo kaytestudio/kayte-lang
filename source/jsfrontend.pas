@@ -91,6 +91,7 @@ type
     FTok, FNext: TJSToken;
     FAsm: TAssembler;
     FErrors: Integer;
+    FNesting: Integer;          // open statements / expressions, see EnterNesting
     FFunction: string;          // function being compiled, '' at top level
     FLocals: TStringList;       // its parameters, declared names and temps
     FReturnJumps: array of Integer; // its "return"s, to patch to its exit code
@@ -126,7 +127,9 @@ type
     procedure CheckAssignable(const Name: string);
 
     // Statements
+    procedure EnterNesting;
     procedure Statement;
+    procedure StatementCore;
     procedure Block;
     procedure VarDeclaration(IsConst: Boolean);
     procedure FunctionDeclaration;
@@ -149,6 +152,8 @@ type
     procedure Additive;
     procedure Multiplicative;
     procedure UnaryExpr;
+    procedure ConditionalTail;
+    procedure UnaryExprCore;
     procedure Primary;
     function Arguments: Integer;
     // A call by name; with WantValue its result is left on the stack.
@@ -536,7 +541,30 @@ end;
 
 { ---- Statements ---- }
 
+// A program nested thousands of levels would overflow the stack; past
+// MaxNesting it's a compile error instead (as in parser.pas). Each
+// EnterNesting is paired with a Dec(FNesting) in a finally.
+const
+  MaxNesting = 100;
+
+procedure TJSCompiler.EnterNesting;
+begin
+  if FNesting >= MaxNesting then
+    FailHere(Format('nested too deeply (more than %d levels)', [MaxNesting]));
+  Inc(FNesting);
+end;
+
 procedure TJSCompiler.Statement;
+begin
+  EnterNesting;
+  try
+    StatementCore;
+  finally
+    Dec(FNesting);
+  end;
+end;
+
+procedure TJSCompiler.StatementCore;
 begin
   if FTok.Kind = jtIdent then
   begin
@@ -1117,15 +1145,34 @@ end;
 
 procedure TJSCompiler.Expression;
 begin
-  Conditional;
+  EnterNesting;
+  try
+    Conditional;
+  finally
+    Dec(FNesting);
+  end;
 end;
 
 // c ? a : b
 procedure TJSCompiler.Conditional;
+begin
+  LogicalOr;
+  // Each "?" nests (a ? b : c ? d : ...), so it counts as a level.
+  if IsPunct('?') then
+  begin
+    EnterNesting;
+    try
+      ConditionalTail;
+    finally
+      Dec(FNesting);
+    end;
+  end;
+end;
+
+procedure TJSCompiler.ConditionalTail;
 var
   ToElse, ToEnd: Integer;
 begin
-  LogicalOr;
   if IsPunct('?') then
   begin
     Advance;
@@ -1252,6 +1299,16 @@ begin
 end;
 
 procedure TJSCompiler.UnaryExpr;
+begin
+  EnterNesting;
+  try
+    UnaryExprCore;
+  finally
+    Dec(FNesting);
+  end;
+end;
+
+procedure TJSCompiler.UnaryExprCore;
 begin
   if IsPunct('!') then
   begin
@@ -1408,7 +1465,11 @@ begin
     else
       Dest := -1;
     if Name = 'process' then
-      Emit(BC_PROCESS, [N, Dest])
+    begin
+      if FAsm.CurrentProgram.ProcessLine = 0 then
+        FAsm.CurrentProgram.ProcessLine := Line;
+      Emit(BC_PROCESS, [N, Dest]);
+    end
     else if Name = 'qt' then
       Emit(BC_QT, [N, Dest, QT_STATEMENT_QT])
     else

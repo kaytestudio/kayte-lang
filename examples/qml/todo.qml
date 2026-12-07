@@ -63,7 +63,7 @@ ApplicationWindow {
                 width: ListView.view.width
                 height: 40
                 radius: 6
-                color: index % 2 ? "#f2f4f8" : "#e6ebf5"
+                color: index % 2 ? root.palette.alternateBase : root.palette.base
                 CheckBox {
                     id: check
                     anchors.left: parent.left
