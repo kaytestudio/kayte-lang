@@ -94,6 +94,88 @@ int main(void) {
     CHECK(kayte_run(s, 1000) && kayte_get_text(s, "secret") == NULL && kayte_get_text(s, "F:SECRET") == NULL);
     kayte_free(s);
 
+    /* Deep nesting is a compile error instead of a stack overflow. */
+    {
+        static char src[80000];
+        strcpy(src, "x = ");
+        for (int i = 0; i < 5000; i++) strcat(src, "(");
+        strcat(src, "1");
+        for (int i = 0; i < 5000; i++) strcat(src, ")");
+        s = kayte_new(src);
+        CHECK(!kayte_compiled(s) && has(kayte_error(s), "nested too deeply"));
+        kayte_free(s);
+        src[0] = 0;
+        for (int i = 0; i < 5000; i++) strcat(src, "IF 1 THEN\n");
+        s = kayte_new(src);
+        CHECK(!kayte_compiled(s) && has(kayte_error(s), "nested too deeply"));
+        kayte_free(s);
+    }
+
+    /* Memory: runaway strings and arrays stop the run. */
+    s = kayte_new("s = \"x\"\nFOR i = 1 TO 40\n s = s & s\nNEXT\n");
+    CHECK(!kayte_run(s, 100000) && has(kayte_error(s), "too much memory"));
+    kayte_free(s);
+    s = kayte_new("TRY\n x = SPACE(2000000000)\nCATCH e\nEND TRY\nescaped = 1\n");
+    CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "too much memory"));
+    kayte_free(s);
+    s = kayte_new("DIM a(100000000)\n");
+    CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "too much memory"));
+    kayte_free(s);
+    s = kayte_new("x = REPLACE(SPACE(100000), \" \", SPACE(10000))\n");
+    CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "too much memory"));
+    kayte_free(s);
+    /* Only what is held counts: building a long string a line at a time is
+     * fine, though it makes far more than 128 MB of strings along the way. */
+    s = kayte_new("s = \"\"\nFOR i = 1 TO 4000\n s = s & \"line number \" & i & \" of the report\" & CHR(10)\nNEXT\nn = LEN(s)\n");
+    CHECK(kayte_run(s, 1000000) && strcmp(kayte_get_text(s, "n"), "122893") == 0);
+    kayte_free(s);
+    /* The limit can be changed. */
+    s = kayte_new("x = SPACE(2000000)\n");
+    CHECK(kayte_run(s, 1000));
+    kayte_set_memory_limit(s, 1000000);
+    CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "too much memory"));
+    kayte_free(s);
+    /* A size past what an array can hold is refused, not wrapped around. */
+    s = kayte_new("DIM a(10)\nREDIM PRESERVE a(4294967300)\n");
+    kayte_set_memory_limit(s, 0);
+    CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "can't have"));
+    kayte_free(s);
+
+    /* At most 60 dimensions (each one is a level of recursion). */
+    {
+        static char src[1000];
+        strcpy(src, "DIM a(0");
+        for (int i = 0; i < 100; i++) strcat(src, ",0");
+        strcat(src, ")\n");
+        s = kayte_new(src);
+        CHECK(!kayte_run(s, 1000) && has(kayte_error(s), "60 dimensions"));
+        kayte_free(s);
+    }
+
+    /* SPLIT of a long string is quick (it was quadratic, in a single step). */
+    s = kayte_new("x = SPLIT(SPACE(1000000), \" \")\nn = UBOUND(x)\ny = SPLIT(\"a,,b,\", \",\")\nm = UBOUND(y) & y(2)\n");
+    CHECK(kayte_run(s, 1000) && strcmp(kayte_get_text(s, "n"), "1000000") == 0);
+    CHECK(strcmp(kayte_get_text(s, "m"), "3b") == 0);
+    kayte_free(s);
+
+    /* Big programs compile in linear time (40000 distinct names and strings). */
+    {
+        static char src[2000000];
+        src[0] = 0;
+        char *p = src;
+        for (int i = 0; i < 20000; i++) p += sprintf(p, "v%d = \"s%d\"\n", i, i);
+        s = kayte_new(src);
+        CHECK(kayte_compiled(s) && kayte_run(s, 1000000) && strcmp(kayte_get_text(s, "v19999"), "s19999") == 0);
+        kayte_free(s);
+    }
+
+    /* A list the host gave is fresh on every run. */
+    s = kayte_new("FOR EACH l IN lst\n IF n = 0 THEN first = l\n n = n + 1\nNEXT\nlst(0) = \"changed\"\n");
+    kayte_set_list(s, "lst", "a\nb");
+    CHECK(kayte_run(s, 1000) && strcmp(kayte_get_text(s, "first"), "a") == 0);
+    CHECK(kayte_run(s, 1000) && strcmp(kayte_get_text(s, "first"), "a") == 0);
+    kayte_free(s);
+
     kayte_free(NULL);
     printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures != 0;

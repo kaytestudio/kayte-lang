@@ -144,6 +144,11 @@ type
     FSubroutineMap: TStringIntMap;     /// For CLI compatibility
     FFormMap: TStringIntMap;           /// For CLI compatibility
   public
+    // First source line (1-based) with a PROCESS statement or process()
+    // call, 0 if none. Not saved in bytecode files; used to refuse PROCESS
+    // for targets that can't start programs (see kayte_llvm.NoProcessReason).
+    ProcessLine: Integer;
+
     constructor Create;
     destructor Destroy; override;
 
@@ -237,6 +242,10 @@ begin
   FStringLiterals.CaseSensitive := True;
   FVariableMap := TStringIntMap.Create;
   FStringMap := TStringIntMap.Create;
+  // Sorted, so looking a name or a literal up is a binary search: a linear
+  // one made compiling a program with many of them quadratic.
+  FVariableMap.Sorted := True;
+  FStringMap.Sorted := True; // literal -> its index in StringLiterals
   FSubroutineMap := TStringIntMap.Create;
   FFormMap := TStringIntMap.Create;
 end;
@@ -266,17 +275,19 @@ begin
 end;
 
 function TByteCodeProgram.AddStringConstant(const Literal: string): Integer;
+var
+  I: Integer;
 begin
-  Result := FStringLiterals.IndexOf(Literal);
-  if Result >= 0 then
-    Exit;
+  I := FStringMap.IndexOf(Literal);
+  if I >= 0 then
+    Exit(FStringMap.Data[I]);
 
   Result := FStringLiterals.Add(Literal);
+  FStringMap.Add(Literal, Result);
 
-  // Kept in sync with StringLiterals for older code paths that read
-  // StringConstants directly.
-  if FStringConstants.IndexOf(Literal) < 0 then
-    FStringConstants.Add(Literal);
+  // Kept in sync with StringLiterals (the same strings, added together) for
+  // older code paths that read StringConstants directly.
+  FStringConstants.Add(Literal);
 end;
 
 function TByteCodeProgram.AddIntegerLiteral(const Value: Int64): Integer;
@@ -421,6 +432,7 @@ begin
     BlockRead(F, ConstCount, SizeOf(Integer));
     FStringLiterals.Clear;
     FStringConstants.Clear;
+    FStringMap.Clear;
     for I := 0 to ConstCount - 1 do
     begin
       BlockRead(F, StrLen, SizeOf(Integer));
@@ -428,6 +440,8 @@ begin
       begin
         SetLength(TempStr, StrLen);
         BlockRead(F, TempStr[1], StrLen);
+        if FStringMap.IndexOf(String(TempStr)) < 0 then
+          FStringMap.Add(String(TempStr), FStringLiterals.Count);
         FStringLiterals.Add(String(TempStr));
         FStringConstants.Add(String(TempStr));
       end;

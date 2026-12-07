@@ -34,7 +34,12 @@ type
   public
     Items: array of TKayteValue;
     Tag: string; // the class name of an object; '' for a plain array
+    // The VM's list of the arrays it made (see TVirtualMachine.Destroy),
+    // and this one's place in it; nil for an array made elsewhere.
+    Registry: TFPList;
+    RegIndex: Integer;
     function Obj: TObject;
+    destructor Destroy; override;
   end;
 
   // An active TRY: where its CATCH is, and the evaluation stack / call
@@ -77,6 +82,7 @@ type
      FCallStack: array of TCallFrame;
      FCallDepth: Integer;
      FQtHandlers: TQtHandlerMap;
+     FArrays: TFPList; // every live TKayteArray this VM made (TKayteArray.Registry)
      FQtEvent: Int64; // handle whose event QT "run" is currently handling
      FTries: array of TTryHandler;
      FTryCount: Integer;
@@ -95,6 +101,8 @@ type
      FStartTicks: QWord;
      FGpioTrace: Boolean; // KAYTE_GPIO_TRACE: log pin changes to stderr
      FSteps: Int64;
+     FMemUsed: Int64;   // live bytes, at most (see Charge)
+     FSinceWalk: Int64; // bytes charged since LiveBytes last measured
      function IOBuiltin(Id: Integer; const Args: array of TKayteValue): TKayteValue;
      procedure NeedOpen(Num: Int64);
      function BinSeek(Num, Pos: Int64; out RecLen: Int64): Pointer;
@@ -122,7 +130,7 @@ type
      function NumOf(const Value: TKayteValue): TKayteValue;
      function ToFloat(const Value: TKayteValue): Double;
      function Arith(Op: TByteCodeOp; const A, B: TKayteValue): TKayteValue;
-     function MakeArr(Count: Integer; const Tag: string = ''): TKayteValue;
+     function MakeArr(Count: Int64; const Tag: string = ''): TKayteValue;
      function ArrayOf(const Value: TKayteValue; const What: string): TKayteArray;
      function DisplayDepth(const Value: TKayteValue; Depth: Integer): string;
      function CallBuiltin(Id: Integer; const Args: array of TKayteValue): TKayteValue;
@@ -141,13 +149,22 @@ type
      procedure AttachFormHandlers(Window: Int64; const Keyword, Prefix: string);
      procedure WriteOut(const S: string; NewLine: Boolean);
      procedure Deny(const What: string);
+     function NewArrayObject: TKayteArray;
+     procedure CheckRoom(Bytes: Int64);
+     procedure Charge(Bytes: Int64);
+     function LiveBytes: Int64;
+     procedure Remeasure;
    public
      // For embedding (see kayte_embed.pas). Sandboxed: no PROCESS, QT, files,
      // keyboard input or sleeping. Quiet: no "Executing bytecode" lines.
      // MaxSteps > 0 stops the program after that many instructions.
+     // MaxMemory > 0 stops it once the strings and array slots it holds
+     // come to more than that many bytes (live ones: what it has let go of
+     // doesn't count; see Charge).
      Sandboxed: Boolean;
      Quiet: Boolean;
      MaxSteps: Int64;
+     MaxMemory: Int64;
      OnOutput: TKayteOutputEvent;
      Presets: array of TKayteGlobalPreset;
      function GlobalValue(Index: Integer; out Value: TKayteValue): Boolean;
@@ -169,6 +186,7 @@ begin
   FInstructionPointer := 0;
   FStackTop := 0;
   FQtHandlers := TQtHandlerMap.Create;
+  FArrays := TFPList.Create;
   FillChar(FPinMode, SizeOf(FPinMode), $FF);
   FStartTicks := GetTickCount64;
   FGpioTrace := GetEnvironmentVariable('KAYTE_GPIO_TRACE') <> '';
@@ -177,11 +195,38 @@ begin
   // (TCLIHandler.RunBytecodeFile) frees it after the VM is done.
 end;
 
+// Arrays are reference counted, so ones that hold each other (a(0) = a)
+// are never freed: in a host that runs scripts over and over, that's
+// memory lost on every run. Once the VM's own references are gone, every
+// array it made that is still alive is kept alive only by such a cycle, so
+// they are emptied (holding a reference to each meanwhile) and let go.
 destructor TVirtualMachine.Destroy;
+var
+  Keep: array of IKayteArray;
+  I: Integer;
 begin
   // No need to free FProgram here, as the CLIHandler manages its lifetime.
   FQtHandlers.Free;
+  SetLength(FStack, 0);
+  SetLength(FVariables, 0);
+  SetLength(FCallStack, 0);
+  SetLength(Keep, FArrays.Count);
+  for I := 0 to FArrays.Count - 1 do
+    Keep[I] := TKayteArray(FArrays[I]);
+  for I := 0 to High(Keep) do
+    TKayteArray(Keep[I].Obj).Items := nil;
+  Keep := nil;
+  for I := 0 to FArrays.Count - 1 do // still referenced from outside: leave it be
+    TKayteArray(FArrays[I]).Registry := nil;
+  FArrays.Free;
   inherited Destroy;
+end;
+
+function TVirtualMachine.NewArrayObject: TKayteArray;
+begin
+  Result := TKayteArray.Create;
+  Result.Registry := FArrays;
+  Result.RegIndex := FArrays.Add(Result);
 end;
 
 procedure TVirtualMachine.Push(const Value: TKayteValue);
@@ -502,8 +547,127 @@ begin
   end;
 end;
 
+// The memory limit. Every string and array the program makes is added to
+// FMemUsed, but nothing is taken off when it's let go (strings are freed
+// by the compiler's reference counting, out of our sight), so FMemUsed only
+// ever overstates what is live. Once it passes MaxMemory, LiveBytes
+// measures what is really held, and only that can stop the program - so
+// building a long string a line at a time is fine. To keep measuring cheap
+// next to the work, it happens at most once per MaxMemory / 8 bytes made;
+// in between, the program may hold up to that much more than MaxMemory.
+
+// Bytes of everything the program can reach: its variables, the stack and
+// every array it made; a string held in several places counts once.
+function TVirtualMachine.LiveBytes: Int64;
+var
+  Seen: array of Pointer; // open addressing on the string's address
+  Used: Integer;
+
+  procedure AddStr(const S: string);
+  var
+    P: Pointer;
+    H, Mask: PtrUInt;
+    Old: array of Pointer;
+    I: Integer;
+  begin
+    P := Pointer(S);
+    if P = nil then
+      Exit;
+    if Used * 2 >= Length(Seen) then
+    begin
+      Old := Seen;
+      Seen := nil;
+      SetLength(Seen, Length(Old) * 2);
+      Used := 0;
+      for I := 0 to High(Old) do
+        if Old[I] <> nil then
+        begin
+          Mask := PtrUInt(Length(Seen) - 1);
+          H := (PtrUInt(Old[I]) shr 4) and Mask;
+          while Seen[H] <> nil do
+            H := (H + 1) and Mask;
+          Seen[H] := Old[I];
+          Inc(Used);
+        end;
+    end;
+    Mask := PtrUInt(Length(Seen) - 1);
+    H := (PtrUInt(P) shr 4) and Mask;
+    while Seen[H] <> nil do
+    begin
+      if Seen[H] = P then
+        Exit;
+      H := (H + 1) and Mask;
+    end;
+    Seen[H] := P;
+    Inc(Used);
+    Inc(Result, Length(S));
+  end;
+
+  procedure AddValues(const V: array of TKayteValue; Count: Integer);
+  var
+    I: Integer;
+  begin
+    for I := 0 to Count - 1 do
+      if V[I].Kind = vkStr then
+        AddStr(V[I].StrVal);
+  end;
+
+var
+  I: Integer;
+  A: TKayteArray;
+begin
+  Result := 0;
+  Used := 0;
+  SetLength(Seen, 1024);
+  AddValues(FVariables, Length(FVariables));
+  AddValues(FStack, FStackTop);
+  for I := 0 to FArrays.Count - 1 do
+  begin
+    A := TKayteArray(FArrays[I]);
+    Inc(Result, Int64(Length(A.Items)) * SizeOf(TKayteValue));
+    AddValues(A.Items, Length(A.Items));
+  end;
+end;
+
+procedure TVirtualMachine.Remeasure;
+begin
+  FMemUsed := LiveBytes;
+  FSinceWalk := 0;
+end;
+
+procedure TVirtualMachine.Charge(Bytes: Int64);
+begin
+  if MaxMemory <= 0 then
+    Exit;
+  Inc(FMemUsed, Bytes);
+  Inc(FSinceWalk, Bytes);
+  if (FMemUsed > MaxMemory) and (FSinceWalk >= MaxMemory div 8) then
+  begin
+    Remeasure;
+    // Bytes is what is being made now, not yet held anywhere LiveBytes looks.
+    if FMemUsed + Bytes > MaxMemory then
+      raise EKayteStopped.CreateFmt('Runtime Error: the script used too much memory (more than %d MB)',
+        [MaxMemory div (1024 * 1024)]);
+  end;
+end;
+
+// Before making something Bytes long: refuses if that would go past the
+// limit (with the same allowance as Charge), so a huge SPACE, JOIN, ... is
+// stopped before the work rather than after.
+procedure TVirtualMachine.CheckRoom(Bytes: Int64);
+begin
+  if (MaxMemory <= 0) or (FMemUsed + Bytes <= MaxMemory) then
+    Exit;
+  if (FSinceWalk >= MaxMemory div 8) or (FMemUsed + Bytes > MaxMemory + MaxMemory div 8) then
+    Remeasure;
+  if FMemUsed + Bytes > MaxMemory + MaxMemory div 8 then
+    raise EKayteStopped.CreateFmt('Runtime Error: the script used too much memory (more than %d MB)',
+      [MaxMemory div (1024 * 1024)]);
+end;
+
 function TVirtualMachine.MakeStr(const Value: string): TKayteValue;
 begin
+  Charge(Length(Value));
   Result.Kind := vkStr;
   Result.FltVal := 0;
   Result.IntVal := 0;
@@ -516,12 +680,68 @@ begin
   Result := Self;
 end;
 
-function TVirtualMachine.MakeArr(Count: Integer; const Tag: string): TKayteValue;
+// Freeing an array releases the arrays inside it, and those theirs: done
+// directly, that's one level of recursion per level of nesting, and a
+// program can nest arrays as deep as it has steps (DIM t(0): t(0) = a:
+// a = t in a loop), enough to overflow the stack when the chain is freed.
+// So the outermost Destroy on a thread takes the inner arrays' references
+// into a list and releases them one at a time; their own Destroy calls
+// just add to that list.
+threadvar
+  PendingArrays: TFPList; // of IKayteArray references, owned by the list
+
+destructor TKayteArray.Destroy;
+var
+  I: Integer;
+  Outer: Boolean;
+  P: Pointer;
+  Ref: IKayteArray;
+begin
+  if Registry <> nil then // swap the last one into this one's place
+  begin
+    TKayteArray(Registry.Last).RegIndex := RegIndex;
+    Registry[RegIndex] := Registry.Last;
+    Registry.Delete(Registry.Count - 1);
+  end;
+  Outer := PendingArrays = nil;
+  for I := 0 to High(Items) do
+    if Items[I].Arr <> nil then
+    begin
+      if PendingArrays = nil then
+        PendingArrays := TFPList.Create;
+      // Moves the reference into the list (no AddRef / Release).
+      PendingArrays.Add(Pointer(Items[I].Arr));
+      Pointer(Items[I].Arr) := nil;
+    end;
+  if Outer and (PendingArrays <> nil) then
+  begin
+    while PendingArrays.Count > 0 do
+    begin
+      P := PendingArrays.Last;
+      PendingArrays.Delete(PendingArrays.Count - 1);
+      Pointer(Ref) := P;
+      Ref := nil; // releases it; if that frees it, its items join the list
+    end;
+    FreeAndNil(PendingArrays);
+  end;
+  inherited Destroy;
+end;
+
+// Callers pass sizes worked out in Int64 (an upper bound + 1); anything past
+// MaxArrayItems is refused here rather than wrapping around to a small
+// array that the caller would then write past the end of.
+const
+  MaxArrayItems = 256 * 1024 * 1024;
+
+function TVirtualMachine.MakeArr(Count: Int64; const Tag: string): TKayteValue;
 var
   A: TKayteArray;
   I: Integer;
 begin
-  A := TKayteArray.Create;
+  if (Count < 0) or (Count > MaxArrayItems) then
+    raise Exception.CreateFmt('Runtime Error: an array can''t have %d items', [Count]);
+  Charge(Count * SizeOf(TKayteValue));
+  A := NewArrayObject;
   SetLength(A.Items, Count);
   for I := 0 to Count - 1 do
     A.Items[I] := MakeInt(0);
@@ -560,6 +780,7 @@ begin
     Result := '[';
     for I := 0 to High(A.Items) do
     begin
+      CheckRoom(Length(Result)); // an array holding itself many times grows fast
       if I > 0 then
         Result := Result + ', ';
       Result := Result + DisplayDepth(A.Items[I], Depth + 1);
@@ -826,7 +1047,12 @@ begin
         if F = '' then
           Result := MakeStr(Str)
         else
+        begin
+          // Longest the result can be: every match of F replaced.
+          if Length(S(2)) > Length(F) then
+            CheckRoom(Int64(Length(Str) div Length(F)) * (Length(S(2)) - Length(F)) + Length(Str));
           Result := MakeStr(StringReplace(Str, F, S(2), [rfReplaceAll]));
+        end;
       end;
     BI_STR: Result := MakeStr(S(0));
     BI_VAL:
@@ -898,7 +1124,12 @@ begin
           Fail('ASC of an empty string');
         Result := MakeInt(Ord(Str[1]));
       end;
-    BI_SPACE: Result := MakeStr(StringOfChar(' ', Clip(NonNegative(0, 'SPACE'))));
+    BI_SPACE:
+      begin
+        L := NonNegative(0, 'SPACE');
+        CheckRoom(L);
+        Result := MakeStr(StringOfChar(' ', Clip(L)));
+      end;
     BI_ABS:
       begin
         Result := NumOf(Args[0]);
@@ -953,6 +1184,7 @@ begin
         Str := '';
         for I := 0 to High(A.Items) do
         begin
+          CheckRoom(Length(Str) + Length(F));
           if I > 0 then
             Str := Str + F;
           Str := Str + ToDisplayString(A.Items[I]);
@@ -970,14 +1202,18 @@ begin
               Parts.Add(Str)
             else
             begin
-              I := Pos(F, Str);
+              // Searching on from St, not cutting the front off Str each
+              // time: that copied the rest of the string for every part,
+              // seconds of work in one step for a long string.
+              St := 1;
+              I := Pos(F, Str, St);
               while I > 0 do
               begin
-                Parts.Add(Copy(Str, 1, I - 1));
-                Delete(Str, 1, I - 1 + Length(F));
-                I := Pos(F, Str);
+                Parts.Add(Copy(Str, St, I - St));
+                St := I + Length(F);
+                I := Pos(F, Str, St);
               end;
-              Parts.Add(Str);
+              Parts.Add(Copy(Str, St, MaxInt));
             end;
           Result := MakeArr(Parts.Count);
           A := TKayteArray(Result.Arr.Obj);
@@ -1000,6 +1236,9 @@ begin
       Result := MakeInt(Ord((Args[0].Kind = vkArr) and (TKayteArray(Args[0].Arr.Obj).Tag = '')));
     BI_NEWARRAY:
       begin
+        // As in VB; NewArray recurses once per dimension.
+        if Length(Args) > 60 then
+          Fail('an array can have at most 60 dimensions');
         SetLength(Dims, Length(Args));
         for I := 0 to High(Args) do
           Dims[I] := N(I);
@@ -1133,6 +1372,7 @@ begin
             Fail('STRING$: the character code must be 0 to 255');
           F := Chr(K);
         end;
+        CheckRoom(L);
         Result := MakeStr(StringOfChar(F[1], Clip(L)));
       end;
     BI_TIMER: Result := MakeInt(Trunc(Frac(Now) * 86400));
@@ -2015,7 +2255,7 @@ var
 
   procedure Trace(const Msg: string);
   begin
-    if FGpioTrace then
+    if FGpioTrace and not Sandboxed then
     begin
       Flush(System.Output);
       Writeln(StdErr, '[gpio] ', Msg);
@@ -2520,7 +2760,7 @@ var
   InstructionCount: LongInt;
   Instr: TBCInstruction;
   A, B, C: TKayteValue;
-  Arr: TKayteArray;
+  Arr, PresetCopy: TKayteArray;
   Idx: Int64;
   Bits: QWord;
   FloatLit: Double;
@@ -2563,10 +2803,20 @@ begin
   SetLength(FVariables, MaxVarIndex + 1);
   for I := 0 to High(FVariables) do
     FVariables[I] := MakeInt(0);
-  // Values the host gave the program's variables before it starts.
+  // Values the host gave the program's variables before it starts. An
+  // array is copied, so what the program does to it stays in this run.
   for I := 0 to High(Presets) do
     if (Presets[I].Index >= 0) and (Presets[I].Index <= High(FVariables)) then
+    begin
       FVariables[Presets[I].Index] := Presets[I].Value;
+      if (Presets[I].Value.Kind = vkArr) and (Presets[I].Value.Arr <> nil) then
+      begin
+        PresetCopy := NewArrayObject;
+        PresetCopy.Items := Copy(TKayteArray(Presets[I].Value.Arr.Obj).Items);
+        PresetCopy.Tag := TKayteArray(Presets[I].Value.Arr.Obj).Tag;
+        FVariables[Presets[I].Index].Arr := PresetCopy;
+      end;
+    end;
 
   FStackTop := 0;
   FCallDepth := 0;
@@ -2957,9 +3207,22 @@ begin
     Value := FVariables[Index];
 end;
 
+// For the host, after a run: with an allowance of its own, so a value can
+// still be read after a run that stopped at the memory limit.
 function TVirtualMachine.DisplayText(const Value: TKayteValue): string;
+var
+  Used, Since: Int64;
 begin
-  Result := ToDisplayString(Value);
+  Used := FMemUsed;
+  Since := FSinceWalk;
+  FMemUsed := 0;
+  FSinceWalk := 0;
+  try
+    Result := ToDisplayString(Value);
+  finally
+    FMemUsed := Used;
+    FSinceWalk := Since;
+  end;
 end;
 
 end.

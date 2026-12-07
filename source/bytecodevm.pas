@@ -373,13 +373,17 @@ begin
   FVariables.Clear;
   FRuntimeForms.Clear;
 
+  // FVariables[n] is variable number n. VariableMap is sorted by name, so
+  // its order isn't that: make the slots first, then name each one.
   for i := 0 to FProgram.VariableMap.Count - 1 do
   begin
     NewVarObject := TVMVariableObject.Create;
-    NewVarObject.FName := FProgram.VariableMap.Keys[i];
-    NewVarObject.Variable := CreateBCValueNull; // <<< FIXED: Assign the TBCValue record directly
+    NewVarObject.Variable := CreateBCValueNull;
     FVariables.Add(NewVarObject);
   end;
+  for i := 0 to FProgram.VariableMap.Count - 1 do
+    if (FProgram.VariableMap.Data[i] >= 0) and (FProgram.VariableMap.Data[i] < FVariables.Count) then
+      TVMVariableObject(FVariables[FProgram.VariableMap.Data[i]]).FName := FProgram.VariableMap.Keys[i];
 end;
 
 procedure TBytecodeVM.CleanupVMState;

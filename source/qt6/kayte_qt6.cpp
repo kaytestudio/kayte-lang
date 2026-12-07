@@ -939,7 +939,7 @@ KQT_API int kqt_set_enabled(int64_t id, int enabled) {
   return 1;
 }
 
-// Applies a Qt style sheet (CSS-like), e.g. "color: red; font-size: 18px".
+// Applies a Qt style sheet (CSS-like), e.g. "color: red; font-size: 14pt".
 KQT_API int kqt_set_style(int64_t id, const char *css) {
   QWidget *w = lookup(id);
   if (!w)
@@ -1877,7 +1877,7 @@ private:
       else if (k == "background")
         css += "background: " + text(v, k) + ";";
       else if (k == "fontsize" || k == "font-size")
-        css += "font-size: " + std::to_string(number(v, k)) + "px;";
+        css += "font-size: " + std::to_string(number(v, k)) + "pt;"; // points, so it follows the screen's DPI
       else if (k == "bold") {
         if (flag(v, k))
           css += "font-weight: bold;";

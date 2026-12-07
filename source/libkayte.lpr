@@ -118,6 +118,12 @@ begin
     H^.Script.ClearValues;
 end;
 
+procedure kayte_set_memory_limit(H: PHandle; Bytes: Int64); cdecl;
+begin
+  if H <> nil then
+    H^.Script.MaxMemory := Bytes;
+end;
+
 function kayte_run(H: PHandle; MaxSteps: Int64): Integer; cdecl;
 begin
   Result := 0;
@@ -161,7 +167,7 @@ end;
 
 exports
   kayte_version, kayte_new, kayte_free, kayte_compiled, kayte_set_text, kayte_set_number,
-  kayte_set_list, kayte_clear_values, kayte_run, kayte_output, kayte_error, kayte_get_text;
+  kayte_set_list, kayte_clear_values, kayte_set_memory_limit, kayte_run, kayte_output, kayte_error, kayte_get_text;
 
 begin
 end.

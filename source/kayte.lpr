@@ -704,6 +704,15 @@ begin
     SourceCode.LoadFromFile(InputFile);
     BytecodeProgram := ParseSource(SourceCode, InputFile);
 
+    if Options.UseLLVM and (BytecodeProgram.ProcessLine > 0) and
+       (NoProcessReason(Options.Target) <> '') then
+    begin
+      Writeln(InputFile, ':', BytecodeProgram.ProcessLine, ': PROCESS isn''t available for ',
+        Options.Target, ' (', NoProcessReason(Options.Target), ')');
+      ExitCode := 1;
+      Exit;
+    end;
+
     if Options.UseLLVM then
       Success := CompileWithLLVM(BytecodeProgram, OutputFilePath, Options.Target, Options.KeepC,
         Options.Verbose, ErrorMsg)

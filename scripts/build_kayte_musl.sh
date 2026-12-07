@@ -14,7 +14,7 @@ NC='\033[0m' # No Color
 
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"  # the repository root (this script lives in scripts/)
-PROJECT_FILE="kayte.lpr"
+PROJECT_FILE="$SCRIPT_DIR/source/kayte.lpr"
 PROJECT_NAME="kayte"
 
 # Build directories
@@ -126,6 +126,8 @@ build_arm64() {
         "-O3"                                        # Optimization level 3
         "-Xs"                                        # Strip symbols
         "-vh"                                        # Show notes and hints
+        "-Mobjfpc" "-Sh"                             # Same mode as Makefile.kayte
+        "-Fu$SCRIPT_DIR/source" "-Fu$SCRIPT_DIR/jvm" "-Fi$SCRIPT_DIR/source"
     )
     
     print_info "Compiler options:"
@@ -190,6 +192,8 @@ build_amd64() {
         "-O3"                                        # Optimization level 3
         "-Xs"                                        # Strip symbols
         "-vh"                                        # Show notes and hints
+        "-Mobjfpc" "-Sh"                             # Same mode as Makefile.kayte
+        "-Fu$SCRIPT_DIR/source" "-Fu$SCRIPT_DIR/jvm" "-Fi$SCRIPT_DIR/source"
     )
     
     print_info "Compiler options:"

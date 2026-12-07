@@ -124,6 +124,7 @@ type
   TParser = class
   private
     FErrorCount: Integer;
+    FNesting: Integer;               // open expressions / statements, see EnterNesting
     FLoops: array of TLoopExits; // innermost last
     FHiddenCount: Integer;       // for compiler-made variables (MOD, SELECT CASE)
     FLexer: TLexer;
@@ -363,6 +364,7 @@ type
     procedure Primary;
 
     // Helper functions
+    procedure EnterNesting;
     procedure Error(const Message: String);
     procedure ReportError(const Message: String);
     procedure NextToken;
@@ -1211,6 +1213,21 @@ begin
   if Result then Advance;
 end;
 
+// Every nested expression and statement is a few recursive calls deep, so
+// a program nested thousands of levels would overflow the stack and crash
+// the process (an embedding host included, which may run us on a thread
+// with a small stack). Past MaxNesting it's a compile error instead. Each
+// EnterNesting is paired with a Dec(FNesting) in a finally.
+const
+  MaxNesting = 100;
+
+procedure TParser.EnterNesting;
+begin
+  if FNesting >= MaxNesting then
+    Error(Format('nested too deeply (more than %d levels)', [MaxNesting]));
+  Inc(FNesting);
+end;
+
 procedure TParser.Error(const Message: String);
 begin
   raise Exception.CreateFmt('Parser Error: %s at %d:%d (Token: "%s" Type: %s)',
@@ -1283,6 +1300,8 @@ procedure TParser.DispatchStatement;
 var
   K: Integer;
 begin
+  EnterNesting;
+  try
   if not (FUsesOnError and (FProc = '')) then
   begin
     DispatchStatementCore;
@@ -1299,6 +1318,9 @@ begin
     DispatchStatementCore;
   finally
     FStmtEnds[K] := FAssembler.CurrentInstructionIndex;
+  end;
+  finally
+    Dec(FNesting);
   end;
 end;
 
@@ -2823,6 +2845,8 @@ var
   ArgCount: Integer;
   DestVarIndex: Integer;
 begin
+  if (Op = BC_PROCESS) and (FAssembler.CurrentProgram.ProcessLine = 0) then
+    FAssembler.CurrentProgram.ProcessLine := FCurrentToken.Line + 1;
   Advance; // Consume PROCESS / QT / QML keyword
 
   ArgCount := 0;
@@ -6325,10 +6349,15 @@ end;
 // primaries.
 procedure TParser.Expression;
 begin
-  if FQB then
-    QBImp
-  else
-    LogicalXor;
+  EnterNesting;
+  try
+    if FQB then
+      QBImp
+    else
+      LogicalXor;
+  finally
+    Dec(FNesting);
+  end;
 end;
 
 procedure TParser.EmitQB(Id, Argc: Integer);
@@ -6504,7 +6533,12 @@ begin
   if (FCurrentToken.TokenType = tkOperator) and (AnsiUpperCase(FCurrentToken.Lexeme) = 'NOT') then
   begin
     Advance;
-    LogicalNot;
+    EnterNesting;
+    try
+      LogicalNot;
+    finally
+      Dec(FNesting);
+    end;
     if FQB then
       EmitQB(BI_BNOT, 1) // bitwise: NOT 0 is -1, NOT -1 is 0
     else if not FSuppressCodeGen then
@@ -6646,7 +6680,12 @@ begin
   begin
     OperatorToken := FCurrentToken;
     Advance;
-    Unary;
+    EnterNesting;
+    try
+      Unary;
+    finally
+      Dec(FNesting);
+    end;
     if not FSuppressCodeGen then
     begin
       if OperatorToken.Lexeme = '-' then

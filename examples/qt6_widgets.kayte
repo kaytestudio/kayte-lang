@@ -3,8 +3,11 @@
 '   kayte --compile examples/qt6_widgets.kayte -o qt6_widgets.bytecode
 '   kayte --run qt6_widgets.bytecode
 
+windowWidth = 380
+windowHeight = 560
+
 QT "init"
-QT "window", "Kayte + Qt6 - Orders", 380, 560 TO win
+QT "window", "Kayte + Qt6 - Orders", windowWidth, windowHeight TO win
 
 ' Built with layouts instead of pixel positions, so it fits any window -
 ' a resized desktop window or a phone screen (scripts/build-kayte-ios.sh).

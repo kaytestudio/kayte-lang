@@ -132,6 +132,13 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE" "$OUT_DIR"
 
 # --- 1. Kayte -> C ---
+# iOS apps can't start other programs: refuse PROCESS now, with its line,
+# rather than as a runtime error in the app. (Writing only the IR needs no
+# toolchain; any other problem is left to the real build below.)
+if CHECK="$("$KAYTE" --llvm "$PROGRAM" --target arm64-apple-ios -o "$WORK/process-check.ll" 2>&1)"; then :
+elif echo "$CHECK" | grep -q "PROCESS isn't available"; then
+    die "$(echo "$CHECK" | grep "PROCESS isn't available")"
+fi
 info "Translating $PROGRAM to C..."
 "$KAYTE" --native "$PROGRAM" -o "$WORK/$NAME.c" >"$WORK/kayte.log" 2>&1 \
     || { cat "$WORK/kayte.log"; die "kayte could not compile $PROGRAM"; }
