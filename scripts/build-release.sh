@@ -35,7 +35,10 @@ VERSION="${2:-$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null
 
 # The FreePascal and llvm-mingw used for Windows. Changing one of these
 # changes what CI caches; update the checksums with the release.
-FPC_COMMIT="7c09be1b5c3cdb33069312259500ce50148341fd"
+# Needs to be from 6 July 2026 or later: older ones crash on Windows on ARM
+# when leaving a try...finally with Exit (FPC issue 40203, MR 1268), and
+# kayte does that everywhere.
+FPC_COMMIT="6ae08f2ab7ef7d8166943cafff42aa7d259438b5"
 FPC_REPO="https://gitlab.com/freepascal.org/fpc/source.git"
 FPC_VERSION="3.3.1"
 LLVM_MINGW_TAG="20261202"
