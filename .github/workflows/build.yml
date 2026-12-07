@@ -84,8 +84,7 @@ jobs:
         if: ${{ !startsWith(matrix.target, 'windows-') }}
         run: |
           dir="$(ls -d build/release/kayte-*-${{ matrix.target }})"
-          "$dir/kayte" --compile examples/functions.kayte -o /tmp/f.bc
-          "$dir/kayte" --run /tmp/f.bc
+          tests/ci/smoke/run.sh "$dir/kayte"
           "$dir/kayte" --native examples/arrays.kayte -o /tmp/arrays
           /tmp/arrays
 
@@ -95,10 +94,21 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+      - name: Keep the compiler check
+        if: startsWith(matrix.target, 'windows-')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-${{ matrix.target }}
+          path: build/release/probe-${{ matrix.target }}/fpc_probe.exe
+          if-no-files-found: error
+
   # Runs the cross compiled Windows builds on Windows.
   test-windows:
     name: test ${{ matrix.target }}
     needs: build
+    # Also when another platform's build failed (GitHub sometimes finds no
+    # macOS runner); a missing Windows build still fails its download.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -112,36 +122,23 @@ jobs:
         with:
           name: kayte-${{ matrix.target }}
           path: dist
-      # Small programs first, each using one part of the VM, so that when
-      # one fails the others show what still works. A crash shows as an
-      # NTSTATUS code (C0000005 is an access violation).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: probe-${{ matrix.target }}
+          path: probe
+      # A program built with the same compiler, using no kayte code: if it
+      # fails, the compiler or its RTL is at fault.
+      - name: Check the compiler
+        shell: pwsh
+        run: |
+          & probe/fpc_probe.exe
+          "exit 0x{0:X8}" -f $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Try it
         shell: pwsh
         run: |
           Expand-Archive (Get-Item dist/*.zip).FullName -DestinationPath unpacked
-          $kayte = (Get-Item unpacked/*/kayte.exe).FullName
-          New-Item -ItemType Directory t | Out-Null
-          Set-Content t/print.kayte 'PRINT "hello"'
-          Set-Content t/ints.kayte "x = 2 + 3`nPRINT x"
-          Set-Content t/float.kayte 'PRINT 1.5 * 3'
-          Set-Content t/array.kayte "DIM a(3)`na(1) = 7`nPRINT a(1)`na = 0`nPRINT `"freed`""
-          Set-Content t/try.kayte "TRY`n  PRINT 10 / 0`nCATCH e`n  PRINT `"caught`"`nEND TRY"
-          Copy-Item examples/functions.kayte t/
-          $failed = 0
-          foreach ($f in Get-ChildItem t/*.kayte) {
-            $bc = "$($f.FullName).bc"
-            $out = & $kayte --compile $f.FullName -o $bc 2>&1
-            $code = $LASTEXITCODE
-            if ($code -eq 0) {
-              $out = & $kayte --run $bc 2>&1
-              $code = $LASTEXITCODE
-              $step = 'run'
-            } else { $step = 'compile' }
-            "{0,-16} {1,-8} exit 0x{2:X8}" -f $f.Name, $step, $code
-            $out | Select-Object -Last 4 | ForEach-Object { "    $_" }
-            if ($code -ne 0) { $failed++ }
-          }
-          if ($failed) { exit 1 }
+          tests/ci/smoke/run.ps1 (Get-Item unpacked/*/kayte.exe).FullName
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -152,6 +149,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: kayte-*
           path: dist
           merge-multiple: true
       - name: Publish

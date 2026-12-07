@@ -1,0 +1,13 @@
+PRINT "hello"
+x = 2 + 3
+PRINT x
+DIM a(3)
+a(1) = 7
+PRINT a(1)
+a = 0
+PRINT "freed"
+TRY
+  PRINT 10 / 0
+CATCH e
+  PRINT "caught"
+END TRY

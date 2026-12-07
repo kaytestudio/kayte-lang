@@ -35,10 +35,12 @@ VERSION="${2:-$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null
 
 # The FreePascal and llvm-mingw used for Windows. Changing one of these
 # changes what CI caches; update the checksums with the release.
-# Needs to be from 6 July 2026 or later: older ones crash on Windows on ARM
-# when leaving a try...finally with Exit (FPC issue 40203, MR 1268), and
-# kayte does that everywhere.
-FPC_COMMIT="6ae08f2ab7ef7d8166943cafff42aa7d259438b5"
+# Programs built for Windows on ARM only work with FreePascal from
+# 6 July 2026 (before that, leaving a try...finally with Exit crashes: FPC
+# issue 40203) to early October 2026 (from about 24 October they crash at
+# start-up). This is 4 October; tests/ci/fpc_probe.pas checks a new one.
+# The environment can choose another.
+FPC_COMMIT="${FPC_COMMIT:-14b2b0de312f6b1ce6f018e312790886b3c1f88f}"
 FPC_REPO="https://gitlab.com/freepascal.org/fpc/source.git"
 FPC_VERSION="3.3.1"
 LLVM_MINGW_TAG="20261202"
@@ -169,8 +171,16 @@ build_windows() {
     fi
     local tools=()
     [ "$cpu" = aarch64 ] && tools=(-FD"$LLVM_MINGW/bin" -XP"$triple-" -Fl"$LLVM_MINGW/$triple/lib")
-    (cd "$REPO_ROOT/source" && "$ppc" -n -Twin64 -P"$cpu" -Fu"$units/*" -Fu"$units/rtl" \
-        ${tools[@]+"${tools[@]}"} "${FPC_COMMON[@]}" -o"$STAGE/kayte.exe" kayte.lpr)
+    local win=(-n -Twin64 -P"$cpu" -Fu"$units/*" -Fu"$units/rtl" ${tools[@]+"${tools[@]}"})
+    (cd "$REPO_ROOT/source" && "$ppc" "${win[@]}" "${FPC_COMMON[@]}" -o"$STAGE/kayte.exe" kayte.lpr)
+    # A check on the compiler itself, not shipped: CI runs it on Windows
+    # before kayte (tests/ci/fpc_probe.pas).
+    local probe="$REPO_ROOT/build/release/probe-$TARGET"
+    rm -rf "$probe"
+    mkdir -p "$probe/units"
+    "$ppc" "${win[@]}" -O2 -FU"$probe/units" -FE"$probe" -o"$probe/fpc_probe.exe" \
+        "$REPO_ROOT/tests/ci/fpc_probe.pas"
+    rm -rf "$probe/units"
 }
 
 rm -rf "$STAGE" "$UNITS"
