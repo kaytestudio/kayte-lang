@@ -169,8 +169,16 @@ build_windows() {
     fi
     local tools=()
     [ "$cpu" = aarch64 ] && tools=(-FD"$LLVM_MINGW/bin" -XP"$triple-" -Fl"$LLVM_MINGW/$triple/lib")
-    (cd "$REPO_ROOT/source" && "$ppc" -n -Twin64 -P"$cpu" -Fu"$units/*" -Fu"$units/rtl" \
-        ${tools[@]+"${tools[@]}"} "${FPC_COMMON[@]}" -o"$STAGE/kayte.exe" kayte.lpr)
+    local win=(-n -Twin64 -P"$cpu" -Fu"$units/*" -Fu"$units/rtl" ${tools[@]+"${tools[@]}"})
+    (cd "$REPO_ROOT/source" && "$ppc" "${win[@]}" "${FPC_COMMON[@]}" -o"$STAGE/kayte.exe" kayte.lpr)
+    # A check on the compiler itself, not shipped: CI runs it on Windows
+    # before kayte (tests/ci/fpc_probe.pas).
+    local probe="$REPO_ROOT/build/release/probe-$TARGET"
+    rm -rf "$probe"
+    mkdir -p "$probe/units"
+    "$ppc" "${win[@]}" -O2 -FU"$probe/units" -FE"$probe" -o"$probe/fpc_probe.exe" \
+        "$REPO_ROOT/tests/ci/fpc_probe.pas"
+    rm -rf "$probe/units"
 }
 
 rm -rf "$STAGE" "$UNITS"
