@@ -106,6 +106,9 @@ jobs:
   test-windows:
     name: test ${{ matrix.target }}
     needs: build
+    # Also when another platform's build failed (GitHub sometimes finds no
+    # macOS runner); a missing Windows build still fails its download.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
