@@ -1,0 +1,134 @@
+# Builds the kayte command for macOS, Linux and Windows and packs each one
+# as .tar.gz and .zip (scripts/build-release.sh does the work). Every run
+# keeps the archives as workflow artifacts; a tag starting with "v" also
+# puts them on a GitHub release for that tag.
+#
+# Actions are pinned to commits (the comment says which release).
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-arm64,     runner: macos-26 }
+          - { target: linux-amd64,     runner: ubuntu-24.04 }
+          - { target: linux-arm64,     runner: ubuntu-24.04-arm }
+          # Cross compiled on Linux, then run on Windows in the test job.
+          - { target: windows-x86_64,  runner: ubuntu-24.04 }
+          - { target: windows-aarch64, runner: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # for git describe
+
+      - name: Install FreePascal (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fpc
+
+      - name: Install FreePascal (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fpc gcc libc6-dev make zip xz-utils
+
+      # The Windows targets build FreePascal and fetch llvm-mingw once, then
+      # reuse them until the versions pinned in the script change.
+      - name: Tool versions
+        id: tools
+        if: startsWith(matrix.target, 'windows-')
+        run: echo "key=$(grep -E '^(FPC_COMMIT|LLVM_MINGW_TAG)=' scripts/build-release.sh | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Windows toolchain
+        if: startsWith(matrix.target, 'windows-')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/tools
+          key: win-tools-${{ runner.arch }}-${{ steps.tools.outputs.key }}
+
+      - name: Build
+        run: scripts/build-release.sh ${{ matrix.target }}
+
+      - name: Try it
+        if: ${{ !startsWith(matrix.target, 'windows-') }}
+        run: |
+          dir="$(ls -d build/release/kayte-*-${{ matrix.target }})"
+          "$dir/kayte" --compile examples/functions.kayte -o /tmp/f.bc
+          "$dir/kayte" --run /tmp/f.bc
+          "$dir/kayte" --native examples/arrays.kayte -o /tmp/arrays
+          /tmp/arrays
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kayte-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Runs the cross compiled Windows builds on Windows.
+  test-windows:
+    name: test ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x86_64,  runner: windows-2025 }
+          - { target: windows-aarch64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kayte-${{ matrix.target }}
+          path: dist
+      - name: Try it
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item dist/*.zip).FullName -DestinationPath unpacked
+          $kayte = (Get-Item unpacked/*/kayte.exe).FullName
+          & $kayte --compile examples/functions.kayte -o f.bc
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $kayte --run f.bc
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" * --title "$TAG" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi

@@ -43,8 +43,9 @@ uses
   kayte_loader in 'kayte_loader.pas',
   kayte_vm in 'kayte_vm.pas',
   mathlib in 'mathlib.pas',
-  kayte_sdl3 in 'kayte_sdl3.pas',
-  kayte_sdl2 in 'kayte_sdl2.pas',
+  // kayte_sdl2 / kayte_sdl3 are left out: nothing calls them yet, and on
+  // Linux a unit that names a library links it, so kayte wouldn't start
+  // without SDL2 and SDL3 installed.
   kayte_qt6 in 'kayte_qt6.pas',
   kayte_native in 'kayte_native.pas',
   kayte_llvm in 'kayte_llvm.pas',
