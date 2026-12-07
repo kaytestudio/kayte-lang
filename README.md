@@ -771,6 +771,30 @@ On the desktop, the VM and native builds simulate the pins (`KAYTE_GPIO_TRACE=1`
 
 `kayte --http` starts a simple HTTP server on port 9090 (`source/simplehttpserver.pas`). It's left out of default builds; rebuild with `-dKAYTE_HTTP` to enable it. Kayte scripts can't define routes yet.
 
+### libkayte: Kayte as a Scripting Engine
+**Status:** Implemented (macOS, Linux, Windows x64)
+
+`libkayte` lets another application run Kayte programs: compile once, give the program's global variables values, run it, and read variables and `PRINT` output back. The C API is in [include/kayte.h](include/kayte.h):
+
+```c
+kayte_script *s = kayte_new("IF INSTR(LCASE(subject), \"prize\") THEN junk = 1\n");
+kayte_set_text(s, "subject", "You won a prize");
+kayte_set_list(s, "links", "https://a.example/\nhttps://b.example/");   /* an array */
+if (kayte_run(s, 1000000)) printf("%s\n", kayte_get_text(s, "junk")); /* 1 */
+else puts(kayte_error(s));
+kayte_free(s);
+```
+
+Programs run sandboxed: `PROCESS`, `QT` / `QML`, files, `INPUT`, `SLEEP` and `DELAY` stop the program with "… isn't allowed here", and the step limit stops endless loops. A program's `TRY` can't catch either. Compile errors and `PRINT` output are returned, never printed. Different scripts can run on different threads at once.
+
+```bash
+scripts/build-libkayte.sh macos            # build/libkayte/macos/libkayte.dylib
+scripts/build-libkayte.sh linux arm64      # build/libkayte/linux-arm64/libkayte.so (amd64 too), in a container
+scripts/build-libkayte.sh windows          # build/libkayte/windows-x86_64/kayte.dll + libkayte.dll.a
+```
+
+Each build runs `tests/embed/test_embed.c` against the library (Windows in Wine). The sources are `source/libkayte.lpr` (the C API) and `source/kayte_embed.pas`.
+
 ### REPL
 **Status:** Implemented
 

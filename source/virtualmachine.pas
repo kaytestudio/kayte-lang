@@ -55,6 +55,18 @@ type
   // Qt widget/menu/timer handle -> entry address of its handler SUB.
   TQtHandlerMap = specialize TFPGMap<Int64, Integer>;
 
+  // Raised when an embedding host stops a script (sandbox or step limit).
+  // A script's own TRY / CATCH can't catch it.
+  EKayteStopped = class(Exception);
+
+  // Where PRINT output goes when a host embeds the VM.
+  TKayteOutputEvent = procedure(const S: string) of object;
+
+  TKayteGlobalPreset = record
+    Index: Integer;
+    Value: TKayteValue;
+  end;
+
   TVirtualMachine = class(TObject)
    private
      FProgram: TByteCodeProgram;
@@ -82,6 +94,7 @@ type
      FPinLevel: array[0..255] of Int64;
      FStartTicks: QWord;
      FGpioTrace: Boolean; // KAYTE_GPIO_TRACE: log pin changes to stderr
+     FSteps: Int64;
      function IOBuiltin(Id: Integer; const Args: array of TKayteValue): TKayteValue;
      procedure NeedOpen(Num: Int64);
      function BinSeek(Num, Pos: Int64; out RecLen: Int64): Pointer;
@@ -126,7 +139,19 @@ type
      function QtVMCommand(const Keyword: string; const Args: array of TKayteValue;
        out Res: TKayteValue; out Jumped: Boolean): Boolean;
      procedure AttachFormHandlers(Window: Int64; const Keyword, Prefix: string);
+     procedure WriteOut(const S: string; NewLine: Boolean);
+     procedure Deny(const What: string);
    public
+     // For embedding (see kayte_embed.pas). Sandboxed: no PROCESS, QT, files,
+     // keyboard input or sleeping. Quiet: no "Executing bytecode" lines.
+     // MaxSteps > 0 stops the program after that many instructions.
+     Sandboxed: Boolean;
+     Quiet: Boolean;
+     MaxSteps: Int64;
+     OnOutput: TKayteOutputEvent;
+     Presets: array of TKayteGlobalPreset;
+     function GlobalValue(Index: Integer; out Value: TKayteValue): Boolean;
+     function DisplayText(const Value: TKayteValue): string;
      // Constructor to accept the pre-loaded TByteCodeProgram object
      constructor Create(AProgram: TByteCodeProgram);
      destructor Destroy; override;
@@ -575,7 +600,7 @@ procedure TVirtualMachine.Output(const S: string);
 var
   I: Integer;
 begin
-  Write(S);
+  WriteOut(S, False);
   I := LastDelimiter(#10, S);
   if I > 0 then
     FColumn := Length(S) - I
@@ -1126,6 +1151,8 @@ begin
       end;
     BI_SLEEP:
       begin
+        if Sandboxed then
+          Deny('SLEEP');
         Flush(System.Output);
         L := N(0);
         if L > 0 then
@@ -1183,7 +1210,11 @@ begin
     BI_FOPEN, BI_FCLOSE, BI_FPRINT, BI_FREADLINE, BI_FREADFIELD, BI_EOF, BI_FREEFILE, BI_LOF, BI_KILL, BI_NAME,
     BI_FGET, BI_FPUT, BI_FSEEK, BI_FSEEKPOS, BI_FLOC, BI_FINPUTS, BI_MKI, BI_MKL, BI_MKS, BI_MKD, BI_CVI, BI_CVL,
     BI_CVS, BI_CVD:
-      Result := FileBuiltin(Id, Args);
+      begin
+        if Sandboxed and not (Id in [BI_MKI, BI_MKL, BI_MKS, BI_MKD, BI_CVI, BI_CVL, BI_CVS, BI_CVD]) then
+          Deny('files');
+        Result := FileBuiltin(Id, Args);
+      end;
     BI_QBSTR:
       // QuickBASIC's STR$: a non-negative number gets a leading space.
       if (Args[0].Kind = vkInt) and (Args[0].IntVal >= 0) then
@@ -2044,6 +2075,8 @@ begin
       end;
     BI_DELAY:
       begin
+        if Sandboxed then
+          Deny('DELAY');
         Flush(System.Output);
         V := ToInt(Args[0]);
         if V > 0 then
@@ -2506,12 +2539,16 @@ var
 begin
   InstructionCount := Length(FProgram.Instructions);
 
-  Writeln('Executing bytecode for program: ', FProgram.ProgramTitle);
-  Writeln('Total instructions to execute: ', InstructionCount);
+  if not Quiet then
+  begin
+    Writeln('Executing bytecode for program: ', FProgram.ProgramTitle);
+    Writeln('Total instructions to execute: ', InstructionCount);
+  end;
 
   if InstructionCount = 0 then
   begin
-    Writeln('Program is empty. Execution finished.');
+    if not Quiet then
+      Writeln('Program is empty. Execution finished.');
     Exit;
   end;
 
@@ -2526,6 +2563,10 @@ begin
   SetLength(FVariables, MaxVarIndex + 1);
   for I := 0 to High(FVariables) do
     FVariables[I] := MakeInt(0);
+  // Values the host gave the program's variables before it starts.
+  for I := 0 to High(Presets) do
+    if (Presets[I].Index >= 0) and (Presets[I].Index <= High(FVariables)) then
+      FVariables[Presets[I].Index] := Presets[I].Value;
 
   FStackTop := 0;
   FCallDepth := 0;
@@ -2544,6 +2585,12 @@ begin
   while FInstructionPointer < InstructionCount do
   begin
     Instr := FProgram.Instructions[FInstructionPointer];
+    if MaxSteps > 0 then
+    begin
+      Inc(FSteps);
+      if FSteps > MaxSteps then
+        raise EKayteStopped.CreateFmt('Runtime Error: the script ran too long (more than %d steps)', [MaxSteps]);
+    end;
 
     case Instr.OpCode of
       BC_NOP: ;
@@ -2627,7 +2674,7 @@ begin
               OutLine := OutLine + ' ';
             OutLine := OutLine + ToDisplayString(PrintArgs[J]);
           end;
-          Writeln(OutLine);
+          WriteOut(OutLine, True);
           FColumn := 0;
         end;
       BC_QPRINT:
@@ -2690,6 +2737,8 @@ begin
         begin
           // Operand1 = pushed argument count (command + args), in order;
           // Operand2 = destination variable index, or -1 to print output.
+          if Sandboxed then
+            Deny('PROCESS');
           SetLength(ProcArgs, Instr.Operand1);
           for J := Instr.Operand1 - 1 downto 0 do
             ProcArgs[J] := Pop;
@@ -2708,7 +2757,7 @@ begin
             FVariables[Instr.Operand2] := MakeStr(ProcOutput);
           end
           else
-            Writeln(ProcOutput);
+            WriteOut(ProcOutput, True);
         end;
       BC_QT:
         begin
@@ -2717,6 +2766,8 @@ begin
           // index for the result, or -1 to discard it. Operand3 says
           // whether a QT or a QML statement emitted it; the shim tells
           // QML commands apart by a "qml." prefix.
+          if Sandboxed then
+            Deny('QT and QML');
           SetLength(ProcArgs, Instr.Operand1);
           for J := Instr.Operand1 - 1 downto 0 do
             ProcArgs[J] := Pop;
@@ -2835,6 +2886,8 @@ begin
       BC_INPUT:
         begin
           // A line from stdin (without its line break); "" at the end of input.
+          if Sandboxed then
+            Deny('INPUT');
           Flush(System.Output);
           if EOF(System.Input) then
             OutLine := ''
@@ -2853,7 +2906,8 @@ begin
   except
     on E: Exception do
     begin
-      if FTryCount = 0 then
+      // The host stopped the program: TRY doesn't catch that.
+      if (FTryCount = 0) or (E is EKayteStopped) then
       begin
         CloseFiles; // what was written so far gets to the files
         raise;
@@ -2871,7 +2925,41 @@ begin
   until Done;
   CloseFiles;
 
-  Writeln('Execution finished successfully.');
+  if not Quiet then
+    Writeln('Execution finished successfully.');
+end;
+
+// PRINT output: to the host's OnOutput when it embeds the VM, else stdout.
+procedure TVirtualMachine.WriteOut(const S: string; NewLine: Boolean);
+begin
+  if Assigned(OnOutput) then
+  begin
+    if NewLine then
+      OnOutput(S + #10)
+    else
+      OnOutput(S);
+  end
+  else if NewLine then
+    Writeln(S)
+  else
+    Write(S);
+end;
+
+procedure TVirtualMachine.Deny(const What: string);
+begin
+  raise EKayteStopped.CreateFmt('Runtime Error: %s isn''t allowed here', [What]);
+end;
+
+function TVirtualMachine.GlobalValue(Index: Integer; out Value: TKayteValue): Boolean;
+begin
+  Result := (Index >= 0) and (Index <= High(FVariables));
+  if Result then
+    Value := FVariables[Index];
+end;
+
+function TVirtualMachine.DisplayText(const Value: TKayteValue): string;
+begin
+  Result := ToDisplayString(Value);
 end;
 
 end.
