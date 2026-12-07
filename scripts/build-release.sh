@@ -172,6 +172,14 @@ build_windows() {
 
 rm -rf "$STAGE" "$UNITS"
 mkdir -p "$STAGE" "$UNITS" "$DIST"
+
+# kayte.lpr has {$R *.res}: Lazarus writes source/kayte.res (the icon and
+# version info) and it isn't in git. Without Lazarus, an empty resource
+# file does: it holds just the 32-byte header every .res file starts with.
+if [ ! -f "$REPO_ROOT/source/kayte.res" ]; then
+    printf '\000\000\000\000\040\000\000\000\377\377\000\000\377\377\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' \
+        > "$REPO_ROOT/source/kayte.res"
+fi
 case "$TARGET" in
     macos-arm64)     build_macos ;;
     linux-amd64)     build_linux x86_64 ;;

@@ -57,15 +57,28 @@ jobs:
         if: startsWith(matrix.target, 'windows-')
         run: echo "key=$(grep -E '^(FPC_COMMIT|LLVM_MINGW_TAG)=' scripts/build-release.sh | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Windows toolchain
+      - name: Restore Windows toolchain
+        id: restore
         if: startsWith(matrix.target, 'windows-')
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/tools
           key: win-tools-${{ runner.arch }}-${{ steps.tools.outputs.key }}
 
       - name: Build
         run: scripts/build-release.sh ${{ matrix.target }}
+
+      # Saved even when building kayte failed, as long as the toolchain was
+      # built: it's the slow part.
+      - name: Save Windows toolchain
+        if: >-
+          always() && startsWith(matrix.target, 'windows-') &&
+          steps.restore.outputs.cache-hit != 'true' &&
+          hashFiles('build/tools/fpc-*/lib/fpc/*/ppcrossa64') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/tools
+          key: win-tools-${{ runner.arch }}-${{ steps.tools.outputs.key }}
 
       - name: Try it
         if: ${{ !startsWith(matrix.target, 'windows-') }}
