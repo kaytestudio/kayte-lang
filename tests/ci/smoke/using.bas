@@ -1,0 +1,2 @@
+PRINT USING "##.##"; 3.14159
+PRINT USING "####.#"; -2.26

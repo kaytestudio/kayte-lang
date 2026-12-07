@@ -277,6 +277,22 @@ function c_snprintf(Buf: PChar; Size: PtrUInt; Fmt: PChar): LongInt; cdecl; vara
 function c_snprintf(Buf: PChar; Size: PtrUInt; Fmt: PChar): LongInt; cdecl; varargs; external 'c' name 'snprintf';
 {$ENDIF}
 
+// A double for c_snprintf's variadic arguments. Windows on ARM passes
+// variadic doubles in integer registers, as their bits, but FPC puts them
+// in floating-point registers, where _snprintf doesn't look (it printed 0
+// for every number). Passed as an Int64, the bits go where it looks.
+{$IF DEFINED(WINDOWS) AND DEFINED(CPUAARCH64)}
+function VarDouble(D: Double): Int64; inline;
+begin
+  Result := PInt64(@D)^;
+end;
+{$ELSE}
+function VarDouble(D: Double): Double; inline;
+begin
+  Result := D;
+end;
+{$ENDIF}
+
 // The C math library, for results identical to the native runtime's to
 // the last bit (FPC's Power, Sin ... can differ there).
 const
@@ -355,7 +371,7 @@ var
 begin
   if V = 0 then
     Exit('0');
-  c_snprintf(@Buf[0], SizeOf(Buf), '%.14e', Abs(V)); // d.dddddddddddddde+XX
+  c_snprintf(@Buf[0], SizeOf(Buf), '%.14e', VarDouble(Abs(V))); // d.dddddddddddddde+XX
   M := StrPas(@Buf[0]);
   P := Pos('E', UpperCase(M));
   Digits := '';
@@ -1592,7 +1608,7 @@ var
   S: string;
   D: Integer;
 begin
-  c_snprintf(@Buf[0], SizeOf(Buf), '%.*f', LongInt(Decs), A);
+  c_snprintf(@Buf[0], SizeOf(Buf), '%.*f', LongInt(Decs), VarDouble(A));
   S := StrPas(@Buf[0]);
   D := 1;
   while (D <= Length(S)) and (S[D] in ['0'..'9']) do
@@ -1961,7 +1977,7 @@ var
   I: Int64;
   D: Double;
 begin
-  c_snprintf(@Buf[0], SizeOf(Buf), '%.7g', Double(F));
+  c_snprintf(@Buf[0], SizeOf(Buf), '%.7g', VarDouble(F));
   if StrToNumber(StrPas(@Buf[0]), IsFloat, I, D) then
   begin
     if IsFloat then Result := MakeFloat(D) else Result := MakeInt(I);
